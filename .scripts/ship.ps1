@@ -67,6 +67,14 @@ if (-not $baseBranch) {
     }
 }
 
+
+git show-ref --verify --quiet "refs/heads/$branchName"
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "Branch already exists: $branchName" -ForegroundColor Red
+    exit 1
+}
+
+
 $baseBranch = $baseBranch -replace '^origin/', ''
 $currentBranch = git branch --show-current
 
