@@ -72,19 +72,32 @@ function Test-RemotePush {
 }
 
 
-function Remove-Backup {
-    if ($script:BackupStash) {
+    function Remove-Backup {
+
+        if (-not $script:BackupStash) {
+            return
+        }
 
         $currentTop = git rev-parse -q --verify 'stash@{0}' 2>$null
 
-        if ($currentTop -and $currentTop.Trim() -eq $script:BackupStash) {
+        if ($LASTEXITCODE -eq 0 -and $currentTop -and
+            $currentTop.Trim() -eq $script:BackupStash) {
 
             Write-Host "`nRemoving recovery checkpoint..." -ForegroundColor Cyan
 
-            git stash drop 'stash@DIL1' | Out-Null
+            git stash drop 'stash@{0}' | Out-Null
+
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host "Recovery checkpoint removed." -ForegroundColor Green
+            }
+            else {
+                Write-Warning "Could not remove checkpoint. Your backup is preserved."
+            }
+        }
+        else {
+            Write-Warning "Recovery checkpoint is not the latest stash. Preserving it for safety."
         }
     }
-}
 
 # ==================================================
 # CHECKPOINT
@@ -110,48 +123,59 @@ function Return-ToBaseBranch {
 }
 
 
-function New-RecoveryCheckpoint {
+    function New-RecoveryCheckpoint {
 
-    Write-Step "Creating Recovery Checkpoint"
-    # Verify starting branch BEFORE creating backup.
-    if ($script:InitialBranch -ne $script:BaseBranch) {
-        throw "You must start from $script:BaseBranch. Current branch: $script:InitialBranch"
+        Write-Step "Creating Recovery Checkpoint"
+
+        if ($script:InitialBranch -ne $script:BaseBranch) {
+            throw "You must start from $script:BaseBranch. Current branch: $script:InitialBranch"
+        }
+
+        $script:InitialHead = (git rev-parse HEAD).Trim()
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to identify the current HEAD."
+        }
+
+        $status = git status --porcelain
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to inspect repository status."
+        }
+
+        if (-not $status) {
+            throw "No changes to ship."
+        }
+
+        # Record the existing stash before creating a checkpoint.
+        $previousStash = git rev-parse -q --verify refs/stash 2>$null
+
+        # Save staged, unstaged and untracked changes.
+        git stash push --include-untracked -m "AURALITH-SHIP-BACKUP"
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to create recovery checkpoint."
+        }
+
+        $newStash = git rev-parse -q --verify refs/stash 2>$null
+
+        if (-not $newStash -or $newStash.Trim() -eq $previousStash.Trim()) {
+            throw "A new recovery checkpoint could not be identified."
+        }
+
+        $script:BackupStash = $newStash.Trim()
+        $script:CheckpointCreated = $true
+
+        # Restore original changes so quality checks can run.
+        git stash apply --index $script:BackupStash
+
+        if ($LASTEXITCODE -ne 0) {
+            throw "Cannot restore original working changes. Recovery checkpoint preserved: $($script:BackupStash)"
+        }
+
+        Write-Host "Recovery checkpoint created." -ForegroundColor Green
+        Write-Host "Original branch: $script:InitialBranch" -ForegroundColor Gray
     }
-
-    $script:InitialHead = (git rev-parse HEAD).Trim()
-
-    $status = git status --porcelain
-
-    if (-not $status) {
-        throw "No changes to ship."
-    }
-
-    # Save staged, unstaged and untracked changes.
-    git stash push --include-untracked -m "AURALITH-SHIP-BACKUP"
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to create recovery checkpoint."
-    }
-
-    $stashHash = (git rev-parse -q --verify refs/stash 2>$null)
-
-    if (-not $stashHash) {
-        throw "Cannot identify recovery checkpoint."
-    }
-
-    $script:BackupStash = $stashHash.Trim()
-    $script:CheckpointCreated = $true
-
-    # Restore the original changes so checks can run.
-    git stash apply --index $script:BackupStash
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Cannot restore original working changes."
-    }
-
-    Write-Host "Recovery checkpoint created." -ForegroundColor Green
-    Write-Host "Original branch: $script:InitialBranch" -ForegroundColor Gray
-}
 
 # ==================================================
 # ROLLBACK
@@ -292,11 +316,7 @@ try {
 
     $script:BaseBranch = $baseBranch -replace '^origin/', ''
 
-    if ($script:InitialBranch -and
-        $script:InitialBranch -ne $script:BaseBranch) {
-        throw "Start from $script:BaseBranch."
-    }
-
+   
     # Generate branch name BEFORE checking it.
 
     $branchSlug = $Message.ToLower() `
@@ -324,46 +344,25 @@ try {
         throw "Remote branch already exists: $script:BranchName"
     }
 
-    # STEP 2: CREATE CHECKPOINT
+  
+    # STEP 2: DETECT CURRENT BRANCH
 
-   # Detect current branch BEFORE validation.
+    Write-Step "Checking Starting Branch"
+
     $script:InitialBranch = (git branch --show-current).Trim()
 
-    if ($script:InitialBranch -ne $script:BaseBranch) {
-
-        $detectedBranch = $script:InitialBranch
-
-        Write-Host "`nInvalid starting branch." -ForegroundColor Red
-
-        Return-ToBaseBranch
-
-        throw "You must start from $script:BaseBranch. Current branch: $detectedBranch"
+    if (-not $script:InitialBranch) {
+        throw "Cannot detect current Git branch."
     }
+
+    Write-Host "Current branch: $script:InitialBranch" -ForegroundColor Cyan
+    Write-Host "Target branch: $script:BaseBranch" -ForegroundColor Cyan
+
+    # STEP 3: CREATE RECOVERY CHECKPOINT
 
     New-RecoveryCheckpoint
 
-    # STEP 3: FETCH
-
-    Write-Step "Synchronizing Repository"
-
-    git fetch origin
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Git fetch failed. Check your internet connection."
-    }
-
-    $counts = (git rev-list --left-right --count "$script:BaseBranch...origin/$script:BaseBranch").Trim() -split '\s+'
-
-    if ($LASTEXITCODE -ne 0 -or
-        $counts.Count -ne 2 -or
-        $counts[0] -ne "0" -or
-        $counts[1] -ne "0") {
-        throw "Local base branch is not synchronized with origin."
-    }
-
-    Write-Host "Repository synchronized." -ForegroundColor Green
-
-    # STEP 4: QUALITY CHECKS
+    # STEP 4: QUALITY CHECKS FIRST
 
     Write-Step "Running Quality Checks"
 
@@ -387,28 +386,79 @@ try {
         npm run build
     }
 
-    # STEP 5: CREATE BRANCH
+    Write-Host "`nAll quality checks passed." -ForegroundColor Green
+
+    # STEP 5: VALIDATE STARTING BRANCH
+
+    Write-Step "Validating Git Branch"
+
+    if ($script:InitialBranch -ne $script:BaseBranch) {
+        throw "Quality checks passed, but you must start from $script:BaseBranch. Current branch: $script:InitialBranch"
+    }
+
+    # STEP 6: CHECK BRANCH AVAILABILITY
+
+    if (git show-ref --verify --quiet "refs/heads/$script:BranchName") {
+        throw "Local branch already exists: $script:BranchName"
+    }
+
+    if (Test-RemotePush $script:BranchName) {
+        throw "Remote branch already exists: $script:BranchName"
+    }
+
+    # STEP 7: FETCH AND SYNCHRONIZE
+
+    Write-Step "Synchronizing Repository"
+
+    git fetch origin
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Git fetch failed. Check your internet connection."
+    }
+
+    $counts = (git rev-list --left-right --count "$script:BaseBranch...origin/$script:BaseBranch").Trim() -split '\s+'
+
+    if ($LASTEXITCODE -ne 0 -or
+        $counts.Count -ne 2 -or
+        $counts[0] -ne "0" -or
+        $counts[1] -ne "0") {
+
+        throw "Local base branch is not synchronized with origin."
+    }
+
+    Write-Host "Repository synchronized." -ForegroundColor Green
+
+
+    # STEP 7.5: CREATE BRANCH AND COMMIT
 
     Write-Step "Creating Shipping Branch"
 
     git switch -c $script:BranchName
 
     if ($LASTEXITCODE -ne 0) {
-        throw "Branch creation failed."
+        throw "Failed to create shipping branch."
     }
 
-    # STEP 6: STAGE AND COMMIT
+    Write-Host "Created branch: $script:BranchName" -ForegroundColor Green
 
-    Write-Step "Creating Commit"
+    Write-Step "Staging Changes"
 
     git add -A
 
     if ($LASTEXITCODE -ne 0) {
-        throw "Git staging failed."
+        throw "Failed to stage changes."
     }
 
-    git status --short
-    git diff --cached --stat
+    git diff --cached --quiet
+
+    if ($LASTEXITCODE -eq 0) {
+        throw "No changes available to commit."
+    }
+    elseif ($LASTEXITCODE -ne 1) {
+        throw "Failed to inspect staged changes."
+    }
+
+    Write-Step "Creating Commit"
 
     git commit -m $Message
 
@@ -416,37 +466,54 @@ try {
         throw "Git commit failed."
     }
 
-    # STEP 7: PUSH WITH RETRIES
+    Write-Host "Commit created successfully." -ForegroundColor Green
 
-    Write-Step "Pushing to GitHub"
+    # STEP 7.6: PUSH WITH RETRIES
+
+    Write-Step "Pushing Shipping Branch"
 
     $pushSucceeded = $false
 
     for ($attempt = 1; $attempt -le $MaxPushAttempts; $attempt++) {
 
-        Write-Host "`nPush attempt $attempt/$MaxPushAttempts..." -ForegroundColor Cyan
+        Write-Host "Push attempt $attempt of $MaxPushAttempts..." -ForegroundColor Cyan
 
         git push -u origin $script:BranchName
 
         if ($LASTEXITCODE -eq 0) {
             $pushSucceeded = $true
-            $script:PushConfirmed = $true
             break
         }
 
-        # Check whether GitHub received the push anyway.
-        if (Test-RemotePush $script:BranchName) {
-            Write-Host "Remote branch detected. Push may have succeeded." -ForegroundColor Yellow
-            $pushSucceeded = $true
-            $script:PushConfirmed = $true
-            break
+        # Check whether GitHub received the commit despite a connection error.
+        $remoteCommit = git ls-remote origin "refs/heads/$script:BranchName" 2>$null
+        $localCommit = (git rev-parse HEAD).Trim()
+
+        if ($remoteCommit) {
+            $remoteHash = ($remoteCommit -split '\s+')[0]
+
+            if ($remoteHash -eq $localCommit) {
+                Write-Host "Remote already contains the expected commit." -ForegroundColor Green
+                $pushSucceeded = $true
+                break
+            }
         }
 
         if ($attempt -lt $MaxPushAttempts) {
-            Write-Host "Push failed. Retrying in $PushRetryDelay seconds..." -ForegroundColor Yellow
+            Write-Warning "Push failed. Retrying in $PushRetryDelay seconds..."
             Start-Sleep -Seconds $PushRetryDelay
         }
     }
+
+    if (-not $pushSucceeded) {
+        throw "Push failed after $MaxPushAttempts attempts."
+    }
+
+    $script:PushConfirmed = $true
+
+    Write-Host "Branch successfully pushed to GitHub." -ForegroundColor Green
+
+
 
     if (-not $pushSucceeded) {
         throw "Push failed after $MaxPushAttempts attempts."
@@ -520,17 +587,17 @@ try {
         exit 0
     }
 
-    # STEP 11: AUTO-MERGE
+    # STEP 11: AUTOMATIC SQUASH MERGE
 
-    $merge = Read-Host "`nEnable squash auto-merge for this PR? (y/N)"
-
-    if ($merge -ne "y") {
-        Write-Host "PR left open: $prUrl" -ForegroundColor Yellow
-        $script:Completed = $true
-        exit 0
-    }
+    Write-Step "Enabling Automatic Squash Merge"
 
     gh pr merge $script:BranchName --squash --delete-branch --auto
+
+    if ($LASTEXITCODE -ne 0) {
+        throw "Enabling auto-merge failed. PR is preserved."
+    }
+
+    Write-Host "Automatic squash merge enabled." -ForegroundColor Green
 
     if ($LASTEXITCODE -ne 0) {
         throw "Enabling auto-merge failed. PR is preserved."
