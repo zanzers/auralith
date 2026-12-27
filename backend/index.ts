@@ -1,42 +1,22 @@
-import openDatabase from "./db/database";
-import createConversation, { addMessage, listMessages } from "./db/repository";
-import { migrate } from "./db/schema";
+
+import { join } from "node:path";
+
+import { config } from "./core/config.js";
+import { createDatabase } from "./db/connection.js";
+import { runMigrations } from "./db/migrations.js";
+
+
+const dataDirectory = config.AURALITH_DATA_DIR?.trim() || join(process.cwd(), "data");
+const databasePath = join(dataDirectory, "auralith.db");
+const db = createDatabase(databasePath);
 
 
 
-Test();
+try {
+  runMigrations(db);
 
-
-const db = openDatabase();
-migrate(db);
-
-const id = createConversation(db, "TEST");
-
-addMessage(db, id, "user", "Hello Auralith");
-
-
-console.log(listMessages(db, id));
-console.log( db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all());
-db.close();
-
-
-
-
-
-function Test(){
-    console.log("--------------------------------");
-    console.log("       AURALITH BACKEND");
-    console.log("--------------------------------");
-
-    console.log("Application: Auralith");
-    console.log("Runtime: Node.js");
-    console.log("Language: TypeScript");
-    console.log("AI Integration: Claude Agent SDK");
-    console.log("Database: SQLite");
-    console.log("Status: Initializing...");
-
-    console.log("--------------------------------");
-    console.log("Backend initialized successfully.");
-    console.log("--------------------------------");
-
+  console.log("[Auralith] Backend initialized.");
+  console.log(`[Auralith] Database ready: ${databasePath}`);
+} finally {
+  db.close();
 }
