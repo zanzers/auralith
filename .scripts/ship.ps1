@@ -562,17 +562,29 @@ try {
 
     Write-Step "Waiting for GitHub Actions"
 
-    gh pr checks $script:BranchName --watch
+    $prNumber = gh pr view $prUrl --json number --jq ".number"
+
+    if ($LASTEXITCODE -ne 0 -or -not $prNumber) {
+        throw "Could not retrieve Pull Request number. PR is preserved."
+    }
+
+    $prNumber = $prNumber.Trim()
+
+    Write-Host "Pull Request Number: #$prNumber" --ForegroundColor Cyan
+
+    gh pr checks $prNumber --watch
 
     if ($LASTEXITCODE -ne 0) {
-        throw "CI checks failed or were interrupted. PR is preserved."
+    throw "CI checks failed or were interrupted. PR is preserved."
     }
+
+    Write-Host "All CI checks passed." -ForegroundColor Green
 
     # STEP 10: MERGEABILITY
 
     Write-Step "Checking Mergeability"
 
-    $mergeable = gh pr view $script:BranchName `
+    $mergeable = gh pr view $prNumber `
         --json mergeable `
         --jq ".mergeable"
 
@@ -591,7 +603,7 @@ try {
 
     Write-Step "Enabling Automatic Squash Merge"
 
-    gh pr merge $script:BranchName --squash --delete-branch --auto
+    gh pr merge $prNumber --squash --delete-branch --auto
 
     if ($LASTEXITCODE -ne 0) {
         throw "Enabling auto-merge failed. PR is preserved."
