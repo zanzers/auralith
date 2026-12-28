@@ -19,6 +19,7 @@ export type SessionStatus =
 
 export const SESSION_EVENT_TYPES = [
     "created",
+    "starting",
     "started",
     "resumed",
     "paused",
@@ -101,4 +102,46 @@ export interface ListSessionEventsInput {
     eventType?: SessionEventType;
     limit?: number;
     offset?: number;
+}
+
+
+
+
+
+export interface SessionDatabaseRow extends Omit<AiSession, "metadata"> { metadata_json: string | null; }
+export interface SessionEventDatabaseRow extends Omit<AiSessionEvent, "metadata"> { metadata_json: string | null;}
+
+export interface CreateSessionRecord extends CreateSessionInput {
+    id: string;
+    createdAt: string;
+    updatedAt: string;
+}
+export interface CreateSessionEventRecord extends CreateSessionEventInput {
+    id: string;
+    metadataJson: string | null;
+    createdAt: string;
+}
+export interface UpdateSessionRecord extends UpdateSessionInput {
+    startedAt?: string | null;
+    endedAt?: string | null;
+}
+
+
+
+
+export interface CreateSessionRecord extends CreateSessionInput {
+    id: string;
+    createdAt: string;
+    updatedAt: string;
+}
+
+export interface CreateSessionEventRecord extends CreateSessionEventInput {
+    id: string;
+    metadataJson: string | null;
+    createdAt: string;
+}
+
+export interface UpdateSessionRecord extends UpdateSessionInput {
+    startedAt?: string | null;
+    endedAt?: string | null;
 }
