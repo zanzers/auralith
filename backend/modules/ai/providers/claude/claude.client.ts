@@ -1,10 +1,7 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { ClaudeSdkOptions } from "./claude.types";
+import type { ClaudeSdkOptions, ClaudeSdkQuery,} from "./claude.types.js";
 
-
-
-
-export class ClaudeClient { createQuery(prompt: string, options?: ClaudeSdkOptions) {
-    return query({ prompt, options });
+export class ClaudeClient { createQuery(prompt: string,options?: ClaudeSdkOptions): ClaudeSdkQuery {
+        return query({ prompt, options });
     }
 }
